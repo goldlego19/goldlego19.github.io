@@ -21,7 +21,7 @@ import {
   serverTimestamp,
 } from "firebase/firestore";
 import { auth, db } from "../firebase";
-import { type AccentColor } from "./timetable";
+import { type AccentColor } from "../theme";
 
 type SavedTimezone = {
   id: string;
@@ -226,7 +226,7 @@ const TimezonesWidget = ({
     <motion.div
       initial={{ opacity: 0, y: 20 }}
       animate={{ opacity: 1, y: 0 }}
-      className="w-full h-full min-h-[300px] bg-black/30 backdrop-blur-xl border border-white/10 rounded-2xl p-6 shadow-2xl flex flex-col"
+      className="w-full h-full min-h-[300px] glass-panel p-6 shadow-2xl flex flex-col"
     >
       <div className="flex items-center justify-between mb-6 border-b border-white/10 pb-4">
         <div className={`flex items-center gap-2 ${theme.text}`}>

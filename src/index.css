@@ -2,6 +2,14 @@
 @tailwind components;
 @tailwind utilities;
 
+/* Frosted-glass surface shared by the sidebar, every widget and the
+   finance page cards. Change it here to restyle them all. */
+@layer components {
+  .glass-panel {
+    @apply rounded-3xl border border-white/15 bg-white/[0.07] shadow-2xl backdrop-blur-2xl;
+  }
+}
+
 /* Ensure the app takes full height */
 html,
 body,
@@ -40,4 +48,65 @@ body,
   .scrollbar-thin::-webkit-scrollbar-thumb:hover {
     background-color: rgba(255, 255, 255, 0.3); /* Brighter on hover */
   }
+}
+
+/* Notes widget editor (Tiptap). Tailwind's reset strips list and heading
+   styles, so the rich-text formatting is restored here. */
+.notes-editor {
+  @apply min-h-[180px] text-sm leading-relaxed text-gray-200 outline-none;
+}
+.notes-editor > * + * {
+  @apply mt-2;
+}
+.notes-editor h2 {
+  @apply text-lg font-bold text-white;
+}
+.notes-editor h3 {
+  @apply text-base font-semibold text-white;
+}
+.notes-editor ul:not([data-type="taskList"]) {
+  @apply list-disc pl-5;
+}
+.notes-editor ol {
+  @apply list-decimal pl-5;
+}
+.notes-editor li > p {
+  @apply my-0;
+}
+.notes-editor ul[data-type="taskList"] {
+  @apply list-none pl-0;
+}
+.notes-editor ul[data-type="taskList"] li {
+  @apply flex items-start gap-2;
+}
+.notes-editor ul[data-type="taskList"] li > label {
+  @apply mt-[3px] shrink-0;
+}
+.notes-editor ul[data-type="taskList"] li > div {
+  @apply flex-1;
+}
+.notes-editor ul[data-type="taskList"] li[data-checked="true"] > div {
+  @apply text-gray-500 line-through;
+}
+.notes-editor input[type="checkbox"] {
+  @apply h-3.5 w-3.5 cursor-pointer accent-current;
+}
+.notes-editor blockquote {
+  @apply border-l-2 border-white/20 pl-3 italic text-gray-300;
+}
+.notes-editor code {
+  @apply rounded bg-white/10 px-1 py-0.5 font-mono text-[0.85em];
+}
+.notes-editor pre {
+  @apply overflow-x-auto rounded-lg bg-black/40 p-3 font-mono text-xs;
+}
+.notes-editor pre code {
+  @apply bg-transparent p-0;
+}
+.notes-editor a {
+  @apply text-sky-300 underline underline-offset-2;
+}
+.notes-editor p.is-editor-empty:first-child::before {
+  content: attr(data-placeholder);
+  @apply pointer-events-none float-left h-0 text-gray-500;
 }

@@ -13,7 +13,7 @@ import {
 import { db, auth } from "../firebase";
 import { collection, onSnapshot, query } from "firebase/firestore";
 import { onAuthStateChanged, type User } from "firebase/auth";
-import { type AccentColor } from "./timetable";
+import { type AccentColor } from "../theme";
 
 const themeConfig: Record<
   AccentColor,
@@ -104,7 +104,7 @@ const StatusWidget = ({
     <motion.div
       initial={{ opacity: 0, y: 20 }}
       animate={{ opacity: 1, y: 0 }}
-      className="w-full h-full min-h-[150px] bg-black/30 backdrop-blur-xl border border-white/10 rounded-2xl p-6 shadow-2xl"
+      className="w-full h-full min-h-[150px] glass-panel p-6 shadow-2xl"
     >
       <div className="flex items-center justify-between mb-6 border-b border-white/10 pb-4">
         <div className={`flex items-center gap-2 ${theme.text}`}>

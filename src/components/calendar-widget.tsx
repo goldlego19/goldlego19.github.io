@@ -6,6 +6,7 @@ import {
   ChevronRight,
   Clock,
   Loader2,
+  RefreshCw,
   Plus,
   Save,
   Settings,
@@ -29,7 +30,7 @@ import {
   serverTimestamp,
 } from "firebase/firestore";
 import { auth, db } from "../firebase";
-import { type AccentColor } from "./timetable";
+import { type AccentColor } from "../theme";
 
 type CalendarEvent = {
   id: string;
@@ -80,6 +81,34 @@ const GOOGLE_CALENDAR_READONLY_SCOPE =
 const GOOGLE_CALENDAR_LIST_SCOPE =
   "https://www.googleapis.com/auth/calendar.calendarlist.readonly";
 const GOOGLE_TOKEN_KEY = "googleCalendarAccessToken";
+// Set once the calendar has been connected; cleared only by Disconnect.
+// It lets an expired token show "Reconnect" instead of the full setup.
+const GOOGLE_CONNECTED_KEY = "googleCalendarConnected";
+// Google access tokens last 1 hour; treat them as expired a bit early.
+const GOOGLE_TOKEN_LIFETIME_MS = 55 * 60 * 1000;
+
+// The token is kept in localStorage with its expiry, so it survives
+// closing the tab (sessionStorage did not) until Google expires it.
+const loadGoogleToken = () => {
+  try {
+    const saved = JSON.parse(localStorage.getItem(GOOGLE_TOKEN_KEY) || "null");
+    if (saved?.token && saved.expiresAt > Date.now())
+      return saved as {
+        token: string;
+        expiresAt: number;
+      };
+  } catch {
+    // Old plain-string value or bad JSON: fall through and drop it.
+  }
+  localStorage.removeItem(GOOGLE_TOKEN_KEY);
+  return null;
+};
+const saveGoogleToken = (token: string) =>
+  localStorage.setItem(
+    GOOGLE_TOKEN_KEY,
+    JSON.stringify({ token, expiresAt: Date.now() + GOOGLE_TOKEN_LIFETIME_MS }),
+  );
+const clearGoogleToken = () => localStorage.removeItem(GOOGLE_TOKEN_KEY);
 const GOOGLE_VISIBLE_CALENDARS_KEY = "googleVisibleCalendarIds";
 
 const themeConfig: Record<
@@ -253,8 +282,13 @@ const CalendarWidget = ({
   const [targetGoogleCalendarId, setTargetGoogleCalendarId] =
     useState("primary");
   const [googleToken, setGoogleToken] = useState(
-    () => sessionStorage.getItem(GOOGLE_TOKEN_KEY) || "",
+    () => loadGoogleToken()?.token || "",
   );
+  const [googleConnected, setGoogleConnected] = useState(
+    () => localStorage.getItem(GOOGLE_CONNECTED_KEY) === "true",
+  );
+  // Connected before, but the token has run out: offer a one-click reconnect.
+  const googleNeedsReconnect = googleConnected && !googleToken;
   const [isGoogleLoading, setIsGoogleLoading] = useState(false);
   const [googleError, setGoogleError] = useState("");
   const [monthDate, setMonthDate] = useState(() => new Date());
@@ -279,6 +313,22 @@ const CalendarWidget = ({
   useEffect(() => {
     return onAuthStateChanged(auth, (u) => setUser(u));
   }, []);
+
+  // Drop the token when it expires while the page is open, so the widget
+  // shows "Reconnect" rather than failing requests.
+  useEffect(() => {
+    if (!googleToken) return;
+    const saved = loadGoogleToken();
+    const msLeft = saved ? saved.expiresAt - Date.now() : 0;
+    const timer = window.setTimeout(
+      () => {
+        clearGoogleToken();
+        setGoogleToken("");
+      },
+      Math.max(0, msLeft),
+    );
+    return () => window.clearTimeout(timer);
+  }, [googleToken]);
 
   useEffect(() => {
     const q = query(collection(db, "calendarEvents"), orderBy("date", "asc"));
@@ -316,11 +366,10 @@ const CalendarWidget = ({
         );
 
         if (response.status === 401) {
-          sessionStorage.removeItem(GOOGLE_TOKEN_KEY);
+          clearGoogleToken();
           setGoogleToken("");
           setGoogleEvents([]);
           setGoogleCalendars([]);
-          setGoogleError("Google Calendar access expired.");
           return;
         }
 
@@ -402,10 +451,9 @@ const CalendarWidget = ({
             );
 
             if (response.status === 401) {
-              sessionStorage.removeItem(GOOGLE_TOKEN_KEY);
+              clearGoogleToken();
               setGoogleToken("");
               setGoogleEvents([]);
-              setGoogleError("Google Calendar access expired.");
               return [];
             }
 
@@ -469,7 +517,8 @@ const CalendarWidget = ({
 
   const changeMonth = (direction: -1 | 1) => {
     setMonthDate(
-      (current) => new Date(current.getFullYear(), current.getMonth() + direction, 1),
+      (current) =>
+        new Date(current.getFullYear(), current.getMonth() + direction, 1),
     );
   };
 
@@ -495,15 +544,21 @@ const CalendarWidget = ({
       provider.addScope(GOOGLE_CALENDAR_SCOPE);
       provider.addScope(GOOGLE_CALENDAR_READONLY_SCOPE);
       provider.addScope(GOOGLE_CALENDAR_LIST_SCOPE);
-      provider.setCustomParameters({
-        prompt: "consent",
-      });
+      // First connect asks for consent; a reconnect only needs the account
+      // hint, so Google can return a fresh token without the consent screen.
+      provider.setCustomParameters(
+        googleConnected && user.email
+          ? { login_hint: user.email }
+          : { prompt: "consent" },
+      );
       const result = await signInWithPopup(auth, provider);
       const credential = GoogleAuthProvider.credentialFromResult(result);
       if (!credential?.accessToken) {
         throw new Error("Google did not return an access token.");
       }
-      sessionStorage.setItem(GOOGLE_TOKEN_KEY, credential.accessToken);
+      saveGoogleToken(credential.accessToken);
+      localStorage.setItem(GOOGLE_CONNECTED_KEY, "true");
+      setGoogleConnected(true);
       setGoogleToken(credential.accessToken);
       setSaveToGoogle(true);
     } catch (error) {
@@ -515,7 +570,9 @@ const CalendarWidget = ({
   };
 
   const disconnectGoogleCalendar = () => {
-    sessionStorage.removeItem(GOOGLE_TOKEN_KEY);
+    clearGoogleToken();
+    localStorage.removeItem(GOOGLE_CONNECTED_KEY);
+    setGoogleConnected(false);
     setGoogleToken("");
     setGoogleEvents([]);
     setGoogleCalendars([]);
@@ -568,8 +625,7 @@ const CalendarWidget = ({
           end: {
             date: toDateKey(
               new Date(
-                fromDateKey(normalizedEndDate).getTime() +
-                  24 * 60 * 60 * 1000,
+                fromDateKey(normalizedEndDate).getTime() + 24 * 60 * 60 * 1000,
               ),
             ),
           },
@@ -684,14 +740,16 @@ const CalendarWidget = ({
       <motion.div
         initial={{ opacity: 0, y: 20 }}
         animate={{ opacity: 1, y: 0 }}
-        className="w-full h-full bg-black/30 backdrop-blur-xl border border-white/10 rounded-2xl p-4 shadow-2xl flex flex-col overflow-hidden"
+        className="w-full h-full glass-panel p-4 shadow-2xl flex flex-col overflow-hidden"
       >
         <div className="flex items-center justify-between mb-3 border-b border-white/10 pb-3">
           <div className="flex items-center gap-2">
             <div className={`p-1.5 rounded-md ${theme.bg}`}>
               <CalendarDays size={16} className={theme.text} />
             </div>
-            <span className={`text-sm font-semibold tracking-wide ${theme.text}`}>
+            <span
+              className={`text-sm font-semibold tracking-wide ${theme.text}`}
+            >
               Calendar
             </span>
           </div>
@@ -807,94 +865,109 @@ const CalendarWidget = ({
           </div>
 
           <div className="rounded-xl border border-white/5 bg-white/5 p-3 min-h-0 flex flex-col">
-          <div className="flex items-center justify-between gap-3">
-            <div>
-              <h4 className="text-xs font-semibold text-white">
-                {formatSelectedDate(selectedDate)}
-              </h4>
-              <p className="text-[10px] uppercase tracking-widest text-gray-500">
-                {selectedEvents.length} marked
-              </p>
+            <div className="flex items-center justify-between gap-3">
+              <div>
+                <h4 className="text-xs font-semibold text-white">
+                  {formatSelectedDate(selectedDate)}
+                </h4>
+                <p className="text-[10px] uppercase tracking-widest text-gray-500">
+                  {selectedEvents.length} marked
+                </p>
+              </div>
+              {user && (
+                <button
+                  onClick={() => openAddForm(selectedDate)}
+                  className={`rounded-lg px-2 py-1 text-xs font-bold text-white ${theme.primary}`}
+                >
+                  Add
+                </button>
+              )}
             </div>
-            {user && (
+            {googleError && (
+              <p className="mt-1 text-[10px] text-red-300">{googleError}</p>
+            )}
+            {user && googleNeedsReconnect && (
               <button
-                onClick={() => openAddForm(selectedDate)}
-                className={`rounded-lg px-2 py-1 text-xs font-bold text-white ${theme.primary}`}
+                onClick={connectGoogleCalendar}
+                disabled={isGoogleLoading}
+                className="mt-2 flex w-full items-center justify-center gap-2 rounded-lg border border-white/10 bg-white/5 px-2 py-1.5 text-[11px] text-gray-200 hover:bg-white/10 disabled:opacity-50"
+                title="Google Calendar access expires after an hour"
               >
-                Add
+                {isGoogleLoading ? (
+                  <Loader2 size={12} className="animate-spin" />
+                ) : (
+                  <RefreshCw size={12} />
+                )}
+                Reconnect Google Calendar
               </button>
             )}
-          </div>
-          {googleError && (
-            <p className="mt-1 text-[10px] text-red-300">{googleError}</p>
-          )}
 
-          <div className="mt-3 flex-1 min-h-0 space-y-2 overflow-y-auto pr-1 scrollbar-thin scrollbar-thumb-white/10">
-            <AnimatePresence mode="popLayout">
-              {selectedEvents.length > 0 ? (
-                selectedEvents.map((event) => (
-                  <motion.div
-                    key={event.id}
-                    layout
-                    initial={{ opacity: 0, scale: 0.96 }}
-                    animate={{ opacity: 1, scale: 1 }}
-                    exit={{ opacity: 0, scale: 0.96 }}
-                    onClick={() => setSelectedEvent(event)}
-                    className="group cursor-pointer rounded-lg border border-white/5 bg-black/20 p-3 transition-colors hover:bg-white/10"
-                  >
-                    <div className="flex items-start justify-between gap-3">
-                      <div className="min-w-0">
-                        <div className="flex items-center gap-1.5 min-w-0">
-                          <span
-                            className={`h-1.5 w-1.5 flex-shrink-0 rounded-full ${
-                              event.source === "google"
-                                ? "bg-sky-400"
-                                : theme.primary
-                            }`}
-                            style={
-                              event.color
-                                ? { backgroundColor: event.color }
-                                : undefined
-                            }
-                          />
-                          <p className="text-sm font-medium text-white truncate">
-                            {event.title}
-                          </p>
-                        </div>
-                        {event.time && (
-                          <div className="mt-1 flex items-center gap-1.5 text-xs text-gray-400">
-                            <Clock size={12} />
-                            {event.time}
+            <div className="mt-3 flex-1 min-h-0 space-y-2 overflow-y-auto pr-1 scrollbar-thin scrollbar-thumb-white/10">
+              <AnimatePresence mode="popLayout">
+                {selectedEvents.length > 0 ? (
+                  selectedEvents.map((event) => (
+                    <motion.div
+                      key={event.id}
+                      layout
+                      initial={{ opacity: 0, scale: 0.96 }}
+                      animate={{ opacity: 1, scale: 1 }}
+                      exit={{ opacity: 0, scale: 0.96 }}
+                      onClick={() => setSelectedEvent(event)}
+                      className="group cursor-pointer rounded-lg border border-white/5 bg-black/20 p-3 transition-colors hover:bg-white/10"
+                    >
+                      <div className="flex items-start justify-between gap-3">
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            <span
+                              className={`h-1.5 w-1.5 flex-shrink-0 rounded-full ${
+                                event.source === "google"
+                                  ? "bg-sky-400"
+                                  : theme.primary
+                              }`}
+                              style={
+                                event.color
+                                  ? { backgroundColor: event.color }
+                                  : undefined
+                              }
+                            />
+                            <p className="text-sm font-medium text-white truncate">
+                              {event.title}
+                            </p>
                           </div>
-                        )}
-                        {event.calendarName && (
-                          <p className="mt-1 truncate text-xs text-gray-500">
-                            {event.calendarName}
-                          </p>
+                          {event.time && (
+                            <div className="mt-1 flex items-center gap-1.5 text-xs text-gray-400">
+                              <Clock size={12} />
+                              {event.time}
+                            </div>
+                          )}
+                          {event.calendarName && (
+                            <p className="mt-1 truncate text-xs text-gray-500">
+                              {event.calendarName}
+                            </p>
+                          )}
+                        </div>
+                        {user && (
+                          <button
+                            onClick={(clickEvent) => {
+                              clickEvent.stopPropagation();
+                              setEventPendingDelete(event);
+                            }}
+                            className="p-1.5 rounded-lg text-gray-500 opacity-0 hover:bg-red-500/20 hover:text-red-300 group-hover:opacity-100 transition-all"
+                            title="Delete event"
+                          >
+                            <Trash2 size={14} />
+                          </button>
                         )}
                       </div>
-                      {user && (
-                        <button
-                          onClick={(clickEvent) => {
-                            clickEvent.stopPropagation();
-                            setEventPendingDelete(event);
-                          }}
-                          className="p-1.5 rounded-lg text-gray-500 opacity-0 hover:bg-red-500/20 hover:text-red-300 group-hover:opacity-100 transition-all"
-                          title="Delete event"
-                        >
-                          <Trash2 size={14} />
-                        </button>
-                      )}
-                    </div>
-                  </motion.div>
-                ))
-              ) : (
-                <div className="py-8 text-center text-sm text-gray-500 italic">
-                  No events marked.
-                </div>
-              )}
-            </AnimatePresence>
-          </div>
+                    </motion.div>
+                  ))
+                ) : (
+                  <div className="py-8 text-center text-sm text-gray-500 italic">
+                    No events marked.
+                  </div>
+                )}
+              </AnimatePresence>
+            </div>
           </div>
         </div>
       </motion.div>
@@ -1225,17 +1298,17 @@ const CalendarWidget = ({
                 </div>
 
                 <div>
-                    <label className="text-xs text-gray-400 uppercase font-bold tracking-wider mb-1 block">
-                      Time
-                    </label>
-                    <input
-                      type="time"
-                      value={eventForm.time}
-                      onChange={(event) =>
-                        setEventForm({ ...eventForm, time: event.target.value })
-                      }
-                      className={`w-full bg-black/50 border border-white/10 rounded-lg px-4 py-3 text-white outline-none [color-scheme:dark] ${theme.focus}`}
-                    />
+                  <label className="text-xs text-gray-400 uppercase font-bold tracking-wider mb-1 block">
+                    Time
+                  </label>
+                  <input
+                    type="time"
+                    value={eventForm.time}
+                    onChange={(event) =>
+                      setEventForm({ ...eventForm, time: event.target.value })
+                    }
+                    className={`w-full bg-black/50 border border-white/10 rounded-lg px-4 py-3 text-white outline-none [color-scheme:dark] ${theme.focus}`}
+                  />
                 </div>
 
                 <div>
